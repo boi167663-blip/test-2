@@ -1,26 +1,42 @@
 (function () {
-  const { vendetta } = window;
-  const { commands, metro, ui, storage } = vendetta;
-  const { findByName, findByProps } = metro;
-  const { React, ReactNative } = metro.common;
-  const { View, Text, TouchableOpacity, StyleSheet } = ReactNative;
+  const sdk = window.vendetta || window.bunny;
+  if (!sdk) return;
 
-  // Locate Discord's internal WebView and Modal/Alert modules
-  const WebView = findByName("WebView") || findByProps("WebView")?.WebView;
-  const { openModal, closeModal } = findByProps("openModal", "closeModal") || {};
+  const { commands, metro, ui, storage } = sdk;
+  const { findByName, findByProps, find } = metro;
+  const { React, ReactNative } = metro.common;
+  const { View, Text, TouchableOpacity, TextInput, StyleSheet, Linking } = ReactNative;
   const { showToast } = ui.toasts;
 
-  // Default viewer URL (supports student ID/name query or direct viewer)
+  // Fallback-heavy module lookups for newer iOS Discord builds
+  const WebView =
+    findByName("WebView") ||
+    findByProps("WebView")?.WebView ||
+    find((m) => m?.default?.displayName === "WebView")?.default ||
+    find((m) => m?.render?.toString?.().includes("RNCWebView"));
+
+  const ModalModule =
+    findByProps("openModal", "closeModal") ||
+    findByProps("openModalLazy");
+
+  const ActionSheetModule =
+    findByProps("openLazy", "hideActionSheet") ||
+    findByProps("showSimpleActionSheet");
+
+  // Default & backup Live2D viewer URLs
+  const PRESETS = [
+    { name: "SVDex Viewer", url: "https://svdex.moe" },
+    { name: "SchaleDB (Student L2D)", url: "https://schaledb.com" },
+  ];
+
   if (!storage.viewerBaseUrl) {
-    storage.viewerBaseUrl = "https://ba.svdex.moe/jp/live2d";
+    storage.viewerBaseUrl = PRESETS[0].url;
   }
 
   let unregisterCommand = null;
 
-  function L2DModal({ studentQuery, modalKey }) {
-    const targetUrl = studentQuery
-      ? `${storage.viewerBaseUrl}?search=${encodeURIComponent(studentQuery)}`
-      : storage.viewerBaseUrl;
+  function L2DViewerContent({ onClose }) {
+    const [currentUrl, setCurrentUrl] = React.useState(storage.viewerBaseUrl);
 
     if (!WebView) {
       return React.createElement(
@@ -28,8 +44,26 @@
         { style: styles.fallbackContainer },
         React.createElement(
           Text,
-          { style: styles.errorText },
-          "WebView module not found in this Discord build."
+          { style: styles.errorTitle },
+          "iOS Discord WebView Not Found"
+        ),
+        React.createElement(
+          Text,
+          { style: styles.errorSub },
+          "This Discord build stripped or renamed RNCWebView. Tap below to open in Safari instead:"
+        ),
+        React.createElement(
+          TouchableOpacity,
+          {
+            style: styles.primaryBtn,
+            onPress: () => Linking.openURL(currentUrl),
+          },
+          React.createElement(Text, { style: styles.btnText }, "Open in Safari")
+        ),
+        React.createElement(
+          TouchableOpacity,
+          { style: [styles.closeBtn, { marginTop: 12 }], onPress: onClose },
+          React.createElement(Text, { style: styles.btnText }, "Close")
         )
       );
     }
@@ -43,26 +77,71 @@
         React.createElement(
           Text,
           { style: styles.title },
-          studentQuery ? `L2D: ${studentQuery}` : "Blue Archive Live2D"
+          "Blue Archive Live2D"
         ),
         React.createElement(
-          TouchableOpacity,
-          {
-            style: styles.closeBtn,
-            onPress: () => closeModal && closeModal(modalKey),
-          },
-          React.createElement(Text, { style: styles.closeText }, "Close")
+          View,
+          { style: { flexDirection: "row", gap: 8 } },
+          React.createElement(
+            TouchableOpacity,
+            {
+              style: styles.secondaryBtn,
+              onPress: () => Linking.openURL(currentUrl),
+            },
+            React.createElement(Text, { style: styles.btnText }, "Safari")
+          ),
+          React.createElement(
+            TouchableOpacity,
+            { style: styles.closeBtn, onPress: onClose },
+            React.createElement(Text, { style: styles.btnText }, "Close")
+          )
         )
       ),
       React.createElement(WebView, {
-        source: { uri: targetUrl },
+        source: { uri: currentUrl },
         style: styles.webview,
         javaScriptEnabled: true,
         domStorageEnabled: true,
         allowsInlineMediaPlayback: true,
         mediaPlaybackRequiresUserAction: false,
+        originWhitelist: ["*"],
       })
     );
+  }
+
+  function launchViewer() {
+    try {
+      if (ModalModule?.openModal) {
+        const key = "ba-l2d-" + Date.now();
+        ModalModule.openModal(key, () =>
+          React.createElement(L2DViewerContent, {
+            onClose: () => ModalModule.closeModal(key),
+          })
+        );
+        return;
+      }
+
+      if (ActionSheetModule?.openLazy) {
+        ActionSheetModule.openLazy(
+          Promise.resolve({
+            default: () =>
+              React.createElement(
+                View,
+                { style: { height: 620 } },
+                React.createElement(L2DViewerContent, {
+                  onClose: () => ActionSheetModule.hideActionSheet?.(),
+                })
+              ),
+          }),
+          "BAL2DSheet"
+        );
+        return;
+      }
+
+      showToast("Error: Neither openModal nor openLazy found in this Discord build.");
+    } catch (err) {
+      showToast("L2D Crash: " + (err?.message || String(err)));
+    }
   }
 
   const styles = StyleSheet.create({
@@ -75,7 +154,7 @@
       overflow: "hidden",
     },
     header: {
-      height: 48,
+      height: 50,
       backgroundColor: "#1e1f22",
       flexDirection: "row",
       alignItems: "center",
@@ -89,13 +168,26 @@
       fontWeight: "bold",
       fontSize: 16,
     },
-    closeBtn: {
+    primaryBtn: {
       backgroundColor: "#5865f2",
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 8,
+    },
+    secondaryBtn: {
+      backgroundColor: "#2b2d31",
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 8,
+      marginRight: 8,
+    },
+    closeBtn: {
+      backgroundColor: "#da373c",
       paddingHorizontal: 12,
       paddingVertical: 6,
       borderRadius: 8,
     },
-    closeText: {
+    btnText: {
       color: "#ffffff",
       fontWeight: "600",
       fontSize: 13,
@@ -109,10 +201,28 @@
       justifyContent: "center",
       alignItems: "center",
       backgroundColor: "#111214",
+      padding: 24,
     },
-    errorText: {
+    errorTitle: {
       color: "#f23f43",
-      fontSize: 15,
+      fontSize: 17,
+      fontWeight: "bold",
+      marginBottom: 8,
+    },
+    errorSub: {
+      color: "#b5bac1",
+      fontSize: 14,
+      textAlign: "center",
+      marginBottom: 16,
+    },
+    input: {
+      backgroundColor: "#1e1f22",
+      color: "#ffffff",
+      borderRadius: 8,
+      padding: 10,
+      borderWidth: 1,
+      borderColor: "#2b2d31",
+      marginVertical: 10,
     },
   });
 
@@ -121,34 +231,13 @@
       unregisterCommand = commands.registerCommand({
         name: "l2d",
         displayName: "l2d",
-        description: "Open the Blue Archive Live2D Memorial Lobby viewer",
-        displayDescription: "Open the Blue Archive Live2D Memorial Lobby viewer",
-        options: [
-          {
-            name: "student",
-            displayName: "student",
-            description: "Student name (optional)",
-            displayDescription: "Student name (optional)",
-            type: 3, // STRING
-            required: false,
-          },
-        ],
+        description: "Open the Blue Archive Live2D viewer",
+        displayDescription: "Open the Blue Archive Live2D viewer",
         applicationId: "-1",
         inputType: 1,
         type: 1,
-        execute(args) {
-          const studentArg = args.find((a) => a.name === "student")?.value || "";
-          if (!openModal) {
-            showToast("Modal API unavailable on this Discord version.");
-            return;
-          }
-          const key = "ba-l2d-modal-" + Date.now();
-          openModal(key, () =>
-            React.createElement(L2DModal, {
-              studentQuery: studentArg,
-              modalKey: key,
-            })
-          );
+        execute() {
+          launchViewer();
         },
       });
     },
@@ -158,29 +247,34 @@
     },
 
     settings() {
+      const [url, setUrl] = React.useState(storage.viewerBaseUrl);
+
       return React.createElement(
         View,
         { style: { padding: 16 } },
         React.createElement(
           Text,
-          { style: { color: "#ffffff", fontSize: 15, marginBottom: 8 } },
-          "Type /l2d in any chat bar to launch the interactive Live2D viewer."
+          { style: { color: "#ffffff", fontWeight: "bold", fontSize: 16 } },
+          "Live2D Viewer URL"
         ),
+        React.createElement(TextInput, {
+          style: styles.input,
+          value: url,
+          onChangeText: (val) => {
+            setUrl(val);
+            storage.viewerBaseUrl = val;
+          },
+          placeholder: "https://...",
+          placeholderTextColor: "#72767d",
+          autoCapitalize: "none",
+        }),
         React.createElement(
           TouchableOpacity,
-          {
-            style: styles.closeBtn,
-            onPress: () => {
-              const key = "ba-l2d-preview-" + Date.now();
-              openModal?.(key, () =>
-                React.createElement(L2DModal, { modalKey: key })
-              );
-            },
-          },
+          { style: styles.primaryBtn, onPress: launchViewer },
           React.createElement(
             Text,
             { style: { color: "#fff", textAlign: "center", fontWeight: "bold" } },
-            "Launch Viewer Now"
+            "Test Launch Viewer"
           )
         )
       );
