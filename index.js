@@ -2,32 +2,43 @@ const sdk = window.vendetta || window.bunny;
 const { commands, metro, ui, storage } = sdk;
 const { findByName, findByProps, find } = metro;
 const { React, ReactNative } = metro.common;
-const { View, Text, TouchableOpacity, TextInput, StyleSheet, Linking } = ReactNative;
+const {
+  View,
+  Text,
+  TouchableOpacity,
+  TextInput,
+  StyleSheet,
+  Linking,
+  Modal,
+  SafeAreaView,
+} = ReactNative;
 const { showToast } = ui.toasts;
 
+// Find WebView across all possible Discord 354 Metro shapes
 const WebView =
   findByName("WebView") ||
   findByProps("WebView")?.WebView ||
-  find((m) => m?.default?.displayName === "WebView")?.default;
+  find((m) => m?.default?.displayName === "WebView")?.default ||
+  find((m) => m?.displayName === "WebView");
 
-const ModalModule =
-  findByProps("openModal", "closeModal") ||
-  findByProps("openModalLazy");
-
-const ActionSheetModule =
-  findByProps("openLazy", "hideActionSheet") ||
-  findByProps("showSimpleActionSheet");
+// Find Discord's Navigation container / pushScreen as primary presenter
+const Navigation =
+  findByProps("push", "pop", "getRootState") ||
+  findByProps("navigate", "goBack");
 
 if (!storage.viewerBaseUrl) {
   storage.viewerBaseUrl = "https://svdex.moe";
 }
 
 let unregisterCommand = null;
+let setGlobalVisible = null;
 
-function L2DViewerContent({ onClose }) {
+function L2DViewerScreen({ onClose }) {
+  console.log("[BlueArchiveL2D] Rendering viewer. WebView found:", !!WebView);
+
   if (!WebView) {
     return React.createElement(
-      View,
+      SafeAreaView,
       { style: styles.fallbackContainer },
       React.createElement(
         Text,
@@ -37,7 +48,7 @@ function L2DViewerContent({ onClose }) {
       React.createElement(
         Text,
         { style: styles.errorSub },
-        "Discord 348+ removed RNCWebView from Metro. Tap below to open the Live2D viewer in Safari:"
+        "Discord 354 does not expose RNCWebView to Metro. Tap below to open the Live2D viewer in Safari:"
       ),
       React.createElement(
         TouchableOpacity,
@@ -56,7 +67,7 @@ function L2DViewerContent({ onClose }) {
   }
 
   return React.createElement(
-    View,
+    SafeAreaView,
     { style: styles.container },
     React.createElement(
       View,
@@ -97,49 +108,50 @@ function L2DViewerContent({ onClose }) {
 }
 
 function launchViewer() {
-  try {
-    if (ModalModule?.openModal) {
-      const key = "ba-l2d-" + Date.now();
-      ModalModule.openModal(key, () =>
-        React.createElement(L2DViewerContent, {
-          onClose: () => ModalModule.closeModal(key),
-        })
-      );
-      return;
-    }
+  console.log("[BlueArchiveL2D] launchViewer triggered!");
+  showToast("Opening Blue Archive L2D...");
 
-    if (ActionSheetModule?.openLazy) {
-      ActionSheetModule.openLazy(
-        Promise.resolve({
-          default: () =>
-            React.createElement(
-              View,
-              { style: { height: 620 } },
-              React.createElement(L2DViewerContent, {
-                onClose: () => ActionSheetModule.hideActionSheet?.(),
-              })
-            ),
-        }),
-        "BAL2DSheet"
-      );
-      return;
+  // 1. Try Distra's native alert/modal API if available
+  if (ui?.alerts?.showAlert) {
+    try {
+      ui.alerts.showAlert({
+        title: "Blue Archive L2D",
+        content: WebView
+          ? "WebView module is available!"
+          : "WebView module is NOT in Discord 354. Open in Safari?",
+        confirmText: "Open in Safari",
+        cancelText: "Cancel",
+        onConfirm: () => Linking.openURL(storage.viewerBaseUrl),
+      });
+    } catch (e) {
+      console.log("[BlueArchiveL2D] showAlert error:", e);
     }
-
-    showToast("No modal/sheet module found. Opening in Safari...");
-    Linking.openURL(storage.viewerBaseUrl);
-  } catch (err) {
-    showToast("L2D Error: " + (err?.message || String(err)));
   }
+
+  // 2. Try Discord Navigation push if available
+  if (Navigation?.push) {
+    try {
+      Navigation.push("L2DViewer", {
+        render: () =>
+          React.createElement(L2DViewerScreen, {
+            onClose: () => Navigation.pop(),
+          }),
+      });
+      return;
+    } catch (e) {
+      console.log("[BlueArchiveL2D] Navigation.push error:", e);
+    }
+  }
+
+  // 3. Fallback: Open directly via iOS Safari / In-App Browser
+  console.log("[BlueArchiveL2D] Falling back to Linking.openURL");
+  Linking.openURL(storage.viewerBaseUrl);
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: "#111214",
-    marginTop: 44,
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-    overflow: "hidden",
   },
   header: {
     height: 50,
@@ -216,7 +228,12 @@ const styles = StyleSheet.create({
 
 module.exports = {
   onLoad() {
-    showToast("Blue Archive L2D loaded!");
+    console.log(
+      "[BlueArchiveL2D] onLoad running. WebView:",
+      !!WebView,
+      "Nav:",
+      !!Navigation
+    );
     unregisterCommand = commands.registerCommand({
       name: "l2d",
       displayName: "l2d",
@@ -237,6 +254,7 @@ module.exports = {
 
   settings() {
     const [url, setUrl] = React.useState(storage.viewerBaseUrl);
+    const [showModal, setShowModal] = React.useState(false);
 
     return React.createElement(
       View,
@@ -245,6 +263,11 @@ module.exports = {
         Text,
         { style: { color: "#ffffff", fontWeight: "bold", fontSize: 16 } },
         "Live2D Viewer URL"
+      ),
+      React.createElement(
+        Text,
+        { style: { color: "#b5bac1", fontSize: 12, marginTop: 4 } },
+        `Status: WebView=${WebView ? "Found" : "Missing"} | Nav=${Navigation ? "Found" : "Missing"}`
       ),
       React.createElement(TextInput, {
         style: styles.input,
@@ -259,13 +282,29 @@ module.exports = {
       }),
       React.createElement(
         TouchableOpacity,
-        { style: styles.primaryBtn, onPress: launchViewer },
+        {
+          style: styles.primaryBtn,
+          onPress: () => setShowModal(true),
+        },
         React.createElement(
           Text,
           { style: { color: "#fff", textAlign: "center", fontWeight: "bold" } },
-          "Launch Live2D Viewer"
+          "Open Viewer Modal"
         )
-      )
+      ),
+      Modal
+        ? React.createElement(
+            Modal,
+            {
+              visible: showModal,
+              animationType: "slide",
+              onRequestClose: () => setShowModal(false),
+            },
+            React.createElement(L2DViewerScreen, {
+              onClose: () => setShowModal(false),
+            })
+          )
+        : null
     );
   },
 };
